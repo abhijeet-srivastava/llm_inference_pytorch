@@ -1,0 +1,5 @@
+# Local preview profile: `quarto preview --profile dev`
+# Renders posts marked `draft: true` so they can be reviewed locally.
+# Not used by a plain `quarto render` / `quarto publish`, where drafts stay hidden.
+website:
+  draft-mode: visible
