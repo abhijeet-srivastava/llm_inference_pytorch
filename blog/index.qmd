@@ -1,0 +1,12 @@
+---
+title: "Fast Inference in PyTorch"
+subtitle: "Learning in public: notes, code and benchmarks from my GPU"
+listing:
+  contents: posts
+  sort: "date asc"        # series order: part 1 first. Use "date desc" for newest first.
+  type: default
+  categories: true
+page-layout: full
+title-block-banner: true
+---
+

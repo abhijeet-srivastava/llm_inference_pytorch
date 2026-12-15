@@ -1,0 +1,24 @@
+project:
+  type: website
+  output-dir: _site
+
+website:
+  title: "Fast Inference in PyTorch"
+  site-url: https://abhijeet-srivastava.github.io/llm_inference_pytorch/
+  repo-url: https://github.com/abhijeet-srivastava/llm_inference_pytorch
+  navbar:
+    right:
+      - about.qmd
+      - icon: github
+        href: https://github.com/abhijeet-srivastava/llm_inference_pytorch
+      - icon: linkedin
+        href: https://www.linkedin.com/in/abhijeet-srivastava-1a937215/
+format:
+  html:
+    theme:
+      - cosmo
+      - brand
+    css: styles.css
+
+
+

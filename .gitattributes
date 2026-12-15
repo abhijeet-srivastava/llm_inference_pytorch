@@ -5,3 +5,5 @@
 *.ipynb	diff=jupyternotebook
 
 *.ipynb	merge=jupyternotebook
+
+blog/**/*.ipynb !filter
