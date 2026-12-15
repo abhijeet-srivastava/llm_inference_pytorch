@@ -1,6 +1,6 @@
 ---
 title: "About"
 ---
-I'm Abhijeet, working through *[Book title]* by [Author] and implementing
+I'm Abhijeet, working through Example of Faster LLM Inference  by Yoyo Chan and implementing
 each idea in PyTorch, with benchmarks on real GPUs.
 All code: [GitHub](https://github.com/abhijeet-srivastava/llm_inference_pytorch).
