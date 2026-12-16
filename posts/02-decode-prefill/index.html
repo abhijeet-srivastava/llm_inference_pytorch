@@ -1,2 +1,1053 @@
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"></html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.11.9">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+<meta name="author" content="Abhijeet Srivastava">
+<meta name="dcterms.date" content="2026-12-15">
+<meta name="description" content="Why generating text one token at a time repeats work, and how caching keys and values removes it.">
+
+<title>Part 2: Prefill, decode and the KV cache – Fast Inference in PyTorch</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: 1.5em;}
+div.column{flex: auto;}
+@media screen {
+div.columns{gap: min(4vw, 1.5em);}
+div.column{overflow-x: auto;}
+}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+/* CSS for syntax highlighting */
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+  }
+pre.numberSource { margin-left: 3em;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+</style>
+
+
+<script src="../../site_libs/quarto-nav/quarto-nav.js"></script>
+<script src="../../site_libs/quarto-nav/headroom.min.js"></script>
+<script src="../../site_libs/clipboard/clipboard.min.js"></script>
+<script src="../../site_libs/quarto-search/autocomplete.umd.js"></script>
+<script src="../../site_libs/quarto-search/fuse.min.js"></script>
+<script src="../../site_libs/quarto-search/quarto-search.js"></script>
+<meta name="quarto:offset" content="../../">
+<script src="../../site_libs/quarto-html/quarto.js" type="module"></script>
+<script src="../../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="../../site_libs/quarto-html/scrollable-regions/scrollable-regions.js" type="module"></script>
+<script src="../../site_libs/quarto-html/popper.min.js"></script>
+<script src="../../site_libs/quarto-html/tippy.umd.min.js"></script>
+<script src="../../site_libs/quarto-html/anchor.min.js"></script>
+<link href="../../site_libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="../../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="../../site_libs/bootstrap/bootstrap.min.js"></script>
+<link href="../../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="../../site_libs/bootstrap/bootstrap-d31a0c91b01e363be7b7a36e602e2c70.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<script id="quarto-search-options" type="application/json">{
+  "location": "navbar",
+  "copy-button": false,
+  "collapse-after": 3,
+  "panel-placement": "end",
+  "type": "overlay",
+  "limit": 50,
+  "keyboard-shortcut": [
+    "f",
+    "/",
+    "s"
+  ],
+  "show-item-context": false,
+  "language": {
+    "search-no-results-text": "No results",
+    "search-matching-documents-text": "matching documents",
+    "search-copy-link-title": "Copy link to search",
+    "search-hide-matches-text": "Hide additional matches",
+    "search-more-match-text": "more match in this document",
+    "search-more-matches-text": "more matches in this document",
+    "search-clear-button-title": "Clear",
+    "search-text-placeholder": "",
+    "search-detached-cancel-button-title": "Cancel",
+    "search-submit-button-title": "Submit",
+    "search-label": "Search"
+  }
+}</script>
+
+  <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
+  <script defer="" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-chtml.js" type="text/javascript"></script>
+
+<script type="text/javascript">
+const typesetMath = (el) => {
+  if (window.MathJax) {
+    // MathJax Typeset
+    window.MathJax.typeset([el]);
+  } else if (window.katex) {
+    // KaTeX Render
+    var mathElements = el.getElementsByClassName("math");
+    var macros = [];
+    for (var i = 0; i < mathElements.length; i++) {
+      var texText = mathElements[i].firstChild;
+      if (mathElements[i].tagName == "SPAN" && texText && texText.data) {
+        window.katex.render(texText.data, mathElements[i], {
+          displayMode: mathElements[i].classList.contains('display'),
+          throwOnError: false,
+          macros: macros,
+          fleqn: false
+        });
+      }
+    }
+  }
+}
+window.Quarto = {
+  typesetMath
+};
+</script>
+
+<link rel="stylesheet" href="../../styles.css">
+</head>
+
+<body class="nav-fixed quarto-light"><a id="quarto-skip-link" class="visually-hidden-focusable" href="#quarto-document-content">Skip to main content</a>
+
+<div id="quarto-search-results"></div>
+  <header id="quarto-header" class="headroom fixed-top quarto-banner">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark" aria-label="Site">
+      <div class="navbar-container container-fluid">
+      <div class="navbar-brand-container mx-auto">
+    <a class="navbar-brand" href="../../index.html">
+    <span class="navbar-title">Fast Inference in PyTorch</span>
+    </a>
+  </div>
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+  <span class="navbar-toggler-icon"></span>
+</button>
+          <div class="collapse navbar-collapse" id="navbarCollapse">
+            <ul class="navbar-nav navbar-nav-scroll ms-auto">
+  <li class="nav-item">
+    <a class="nav-link" href="../../about.html"> 
+<span class="menu-text">About</span></a>
+  </li>  
+  <li class="nav-item compact">
+    <a class="nav-link" href="https://github.com/abhijeet-srivastava/llm_inference_pytorch"> <i class="bi bi-github" role="img">
+</i> 
+<span class="menu-text"></span></a>
+  </li>  
+  <li class="nav-item compact">
+    <a class="nav-link" href="https://www.linkedin.com/in/abhijeet-srivastava-1a937215/"> <i class="bi bi-linkedin" role="img">
+</i> 
+<span class="menu-text"></span></a>
+  </li>  
+</ul>
+          </div> <!-- /navcollapse -->
+            <div class="quarto-navbar-tools">
+</div>
+            <div id="quarto-search" class="" title="Search"></div>
+      </div> <!-- /container-fluid -->
+    </nav>
+</header>
+<!-- content -->
+<header id="title-block-header" class="quarto-title-block default page-columns page-full">
+  <div class="quarto-title-banner page-columns page-full">
+    <div class="quarto-title column-body">
+      <h1 class="title">Part 2: Prefill, decode and the KV cache</h1>
+            <p class="subtitle lead">Fast Inference in PyTorch, a learning series</p>
+                  <div>
+        <div class="description">
+          Why generating text one token at a time repeats work, and how caching keys and values removes it.
+        </div>
+      </div>
+                          <div class="quarto-categories">
+                <div class="quarto-category">kv-cache</div>
+                <div class="quarto-category">attention</div>
+                <div class="quarto-category">inference</div>
+              </div>
+                  </div>
+  </div>
+    
+  
+  <div class="quarto-title-meta">
+
+      <div>
+      <div class="quarto-title-meta-heading">Author</div>
+      <div class="quarto-title-meta-contents">
+               <p>Abhijeet Srivastava </p>
+            </div>
+    </div>
+      
+      <div>
+      <div class="quarto-title-meta-heading">Published</div>
+      <div class="quarto-title-meta-contents">
+        <p class="date">December 15, 2026</p>
+      </div>
+    </div>
+    
+      
+    </div>
+    
+  
+  </header><div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article page-navbar">
+<!-- sidebar -->
+<!-- margin-sidebar -->
+    <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
+        <nav id="TOC" role="doc-toc" aria-labelledby="toc-title" class="toc-active">
+    <h2 id="toc-title">On this page</h2>
+   
+  <ul>
+  <li><a href="#how-a-language-model-writes-text" id="toc-how-a-language-model-writes-text" class="nav-link active" data-scroll-target="#how-a-language-model-writes-text">How a language model writes text</a></li>
+  <li><a href="#the-work-this-loop-repeats" id="toc-the-work-this-loop-repeats" class="nav-link" data-scroll-target="#the-work-this-loop-repeats">The work this loop repeats</a>
+  <ul class="collapse">
+  <li><a href="#attention-for-one-head" id="toc-attention-for-one-head" class="nav-link" data-scroll-target="#attention-for-one-head">Attention for one head</a></li>
+  <li><a href="#what-the-cache-saves" id="toc-what-the-cache-saves" class="nav-link" data-scroll-target="#what-the-cache-saves">What the cache saves</a></li>
+  </ul></li>
+  <li><a href="#a-tiny-model-with-a-kv-cache" id="toc-a-tiny-model-with-a-kv-cache" class="nav-link" data-scroll-target="#a-tiny-model-with-a-kv-cache">A tiny model with a KV cache</a>
+  <ul class="collapse">
+  <li><a href="#self-attention-with-a-cache" id="toc-self-attention-with-a-cache" class="nav-link" data-scroll-target="#self-attention-with-a-cache">Self-attention with a cache</a></li>
+  <li><a href="#the-transformer-block" id="toc-the-transformer-block" class="nav-link" data-scroll-target="#the-transformer-block">The transformer block</a></li>
+  <li><a href="#the-full-model-one-cache-per-layer" id="toc-the-full-model-one-cache-per-layer" class="nav-link" data-scroll-target="#the-full-model-one-cache-per-layer">The full model: one cache per layer</a></li>
+  </ul></li>
+  <li><a href="#prefill-and-decode" id="toc-prefill-and-decode" class="nav-link" data-scroll-target="#prefill-and-decode">Prefill and decode</a></li>
+  <li><a href="#does-the-cache-change-the-answer" id="toc-does-the-cache-change-the-answer" class="nav-link" data-scroll-target="#does-the-cache-change-the-answer">Does the cache change the answer?</a></li>
+  <li><a href="#what-the-cache-costs" id="toc-what-the-cache-costs" class="nav-link" data-scroll-target="#what-the-cache-costs">What the cache costs</a></li>
+  <li><a href="#what-this-version-leaves-out" id="toc-what-this-version-leaves-out" class="nav-link" data-scroll-target="#what-this-version-leaves-out">What this version leaves out</a></li>
+  </ul>
+</nav>
+    </div>
+<!-- main -->
+<main class="content quarto-banner-title-block" id="quarto-document-content" tabindex="-1">
+
+
+
+
+
+<p><a href="https://colab.research.google.com/github/abhijeet-srivastava/llm_inference_pytorch/blob/main/blog/posts/02-decode-prefill/index.ipynb" target="_parent"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a></p>
+<!-- DRAFT: review -->
+<section id="how-a-language-model-writes-text" class="level2">
+<h2 class="anchored" data-anchor-id="how-a-language-model-writes-text">How a language model writes text</h2>
+<p>A causal language model writes one token at a time. Given the tokens so far, it produces a score (a <em>logit</em>) for every token in the vocabulary, picks one, appends it, and goes again. The simplest way to pick is <strong>greedy decoding</strong>: always take the highest-scoring token.</p>
+<p>Here is that loop. It feeds the <strong>whole sequence so far</strong> back into the model on every step and keeps only the logits of the last position, <code>logits[:, -1, :]</code>.</p>
+<div id="0" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:49.845662Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:49.845462Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.438440Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.438012Z&quot;}}" data-execution_count="1">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<div id="1" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.439693Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.439601Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.441826Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.441534Z&quot;}}" data-execution_count="2">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="at">@torch.no_grad</span>()</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> greedy_decode(model, input_ids, max_new_tokens):</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    output_ids <span class="op">=</span> input_ids.clone()</span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> _ <span class="kw">in</span> <span class="bu">range</span>(max_new_tokens):</span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>        logits <span class="op">=</span> model(output_ids)</span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>        next_token_logits <span class="op">=</span> logits[:, <span class="op">-</span><span class="dv">1</span>, :]</span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>        next_token <span class="op">=</span> next_token_logits.argmax(dim<span class="op">=-</span><span class="dv">1</span>, keepdim<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>        output_ids <span class="op">=</span> torch.cat([output_ids, next_token], dim<span class="op">=</span><span class="dv">1</span>)</span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> output_ids</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+<p>To check the loop without a real model, <code>ToyModel</code> has a vocabulary of 4 tokens and always gives token <code>3</code> the highest score. Starting from the prompt <code>[0, 1]</code>, greedy decoding should append <code>3</code> three times.</p>
+<div id="2" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.442876Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.442820Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.444315Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.444027Z&quot;}}" data-execution_count="3">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb3"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ToyModel(torch.nn.Module):</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> forward(<span class="va">self</span>, input_ids):</span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>        logits <span class="op">=</span> torch.zeros(<span class="op">*</span>input_ids.shape, <span class="dv">4</span>)</span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>        logits[..., <span class="dv">3</span>] <span class="op">=</span> <span class="fl">1.0</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> logits</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<div id="3" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.445155Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.445104Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.446813Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.446580Z&quot;}}" data-outputid="5ad304cb-9560-422f-ba1c-cb1c8bdd9a90" data-execution_count="4">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(greedy_decode(ToyModel(), torch.tensor([[<span class="dv">0</span>, <span class="dv">1</span>]]), <span class="dv">3</span>).tolist())</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>[[0, 1, 3, 3, 3]]</code></pre>
+</div>
+</div>
+<!-- DRAFT: review -->
+</section>
+<section id="the-work-this-loop-repeats" class="level2">
+<h2 class="anchored" data-anchor-id="the-work-this-loop-repeats">The work this loop repeats</h2>
+<p>Watch what the model sees at each step of a real generation:</p>
+<pre><code>step 1: [The]                 → predict "cat"
+step 2: [The, cat]            → predict "sat"
+step 3: [The, cat, sat]       → predict "on"
+step 4: [The, cat, sat, on]   → predict "the"</code></pre>
+<p>At step 4, the model processes “The”, “cat” and “sat” again, even though it already did so in steps 1 to 3. To see which of that work is truly wasted, look at what attention computes.</p>
+<section id="attention-for-one-head" class="level3">
+<h3 class="anchored" data-anchor-id="attention-for-one-head">Attention for one head</h3>
+<p>Each input vector <span class="math inline">\(x_i\)</span> is projected three ways:</p>
+<p><span class="math display">\[
+q_i = W_Q x_i,\qquad k_i = W_K x_i,\qquad v_i = W_V x_i
+\]</span></p>
+<p>Token <span class="math inline">\(i\)</span> compares its query with the key of every token it may see (positions <span class="math inline">\(1\)</span> to <span class="math inline">\(i\)</span>), turns the scores into weights with a softmax, and takes a weighted sum of the values:</p>
+<p><span class="math display">\[
+\text{score}_{ij} = \frac{q_i \cdot k_j}{\sqrt{d_{head}}},\qquad
+\alpha_{ij} = \operatorname{softmax}_j\left(\text{score}_{ij}\right),\qquad
+y_i = \sum_{j \le i} \alpha_{ij}\, v_j
+\]</span></p>
+<p>To produce the output of the newest token <span class="math inline">\(t\)</span>, the model needs:</p>
+<ul>
+<li><span class="math inline">\(q_t\)</span>, the query of the new token, which has to be computed;</li>
+<li><span class="math inline">\(k_1 \dots k_t\)</span> and <span class="math inline">\(v_1 \dots v_t\)</span>. All but the last of these are <strong>exactly the same as in the previous step</strong>, because in a causal model a token never looks at the tokens after it, so nothing about <span class="math inline">\(k_j\)</span> or <span class="math inline">\(v_j\)</span> changes once token <span class="math inline">\(j\)</span> is processed;</li>
+<li>none of the older queries <span class="math inline">\(q_1 \dots q_{t-1}\)</span>.</li>
+</ul>
+<p>So we can keep the keys and values from earlier steps and only compute <span class="math inline">\(q\)</span>, <span class="math inline">\(k\)</span> and <span class="math inline">\(v\)</span> for the new token. The stored keys and values are the <strong>KV cache</strong>. Queries are never cached, because an old query is never used again.</p>
+</section>
+<section id="what-the-cache-saves" class="level3">
+<h3 class="anchored" data-anchor-id="what-the-cache-saves">What the cache saves</h3>
+<p>For a sequence of length <span class="math inline">\(t\)</span> and hidden size <span class="math inline">\(d\)</span>, one generation step costs:</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th></th>
+<th>Projections and feed-forward</th>
+<th>Attention scores</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Without a cache</td>
+<td><span class="math inline">\(t\)</span> tokens: <span class="math inline">\(O(t\,d^2)\)</span></td>
+<td><span class="math inline">\(O(t^2 d)\)</span></td>
+</tr>
+<tr class="even">
+<td>With a cache</td>
+<td>1 token: <span class="math inline">\(O(d^2)\)</span></td>
+<td><span class="math inline">\(O(t\,d)\)</span></td>
+</tr>
+</tbody>
+</table>
+<p>Generating <span class="math inline">\(N\)</span> tokens therefore costs roughly <span class="math inline">\(O(N^3)\)</span> without a cache and <span class="math inline">\(O(N^2)\)</span> with one. The price is memory, which we come back to at the end.</p>
+<!-- DRAFT: review -->
+</section>
+</section>
+<section id="a-tiny-model-with-a-kv-cache" class="level2">
+<h2 class="anchored" data-anchor-id="a-tiny-model-with-a-kv-cache">A tiny model with a KV cache</h2>
+<p>The model below is a small decoder-only transformer: token embeddings, two transformer blocks and a projection back to the vocabulary. It has no positional encoding, which keeps the code short but means it cannot tell token order apart (more on this at the end).</p>
+<div id="7888babb" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.447817Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.447754Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.449062Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.448829Z&quot;}}" data-execution_count="5">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> math</span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch.nn <span class="im">as</span> nn</span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch.nn.functional <span class="im">as</span> F</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+<section id="self-attention-with-a-cache" class="level3">
+<h3 class="anchored" data-anchor-id="self-attention-with-a-cache">Self-attention with a cache</h3>
+<p><code>SelfAttention.forward</code> takes an optional <code>past_kv</code>, the keys and values from earlier calls, and does five things:</p>
+<ol type="1">
+<li><strong>Projects only the tokens it was given.</strong> After the reshape and transpose, <code>q</code>, <code>k</code> and <code>v</code> have shape <code>(batch, heads, seq_len, head_dim)</code>. While decoding, <code>seq_len</code> is 1.</li>
+<li><strong>Puts the cached keys and values in front of the new ones</strong> with <code>torch.cat(..., dim=2)</code>, where dimension 2 is the sequence. With 4 cached tokens and 1 new one, <code>k</code> becomes <code>(batch, heads, 5, head_dim)</code>, while <code>q</code> still covers only the new token.</li>
+<li><strong>Computes a rectangular score matrix.</strong> <code>q @ k.transpose(-2, -1)</code> has shape <code>(batch, heads, seq_len, total_len)</code>. Without a cache it is a square <span class="math inline">\(t \times t\)</span> matrix; while decoding it is a single row, one new query against every key.</li>
+<li><strong>Applies a shifted causal mask.</strong> Row <span class="math inline">\(r\)</span> of the mask belongs to the new token at absolute position <code>past_len + r</code>, which may see every key up to and including its own position. That is a lower-triangular mask with its diagonal moved right by <code>past_len</code>: <code>torch.tril(ones(seq_len, total_len), diagonal=past_len)</code>. For example:
+<ul>
+<li><p><strong>No cache</strong> (<code>past_len = 0</code>): the usual lower-triangular causal mask.</p></li>
+<li><p><strong>One new token on 4 cached</strong> (<code>seq_len = 1</code>, <code>past_len = 4</code>): <code>[1 1 1 1 1]</code>, so the new token sees everything.</p></li>
+<li><p><strong>Two new tokens on 3 cached</strong> (<code>seq_len = 2</code>, <code>past_len = 3</code>):</p>
+<pre><code>[[1, 1, 1, 1, 0],   ← position 3 sees 0..3, not 4
+ [1, 1, 1, 1, 1]]   ← position 4 sees 0..4</code></pre></li>
+</ul></li>
+<li><strong>Returns the output and the full, concatenated <code>(k, v)</code>.</strong> The caller passes this back as <code>past_kv</code> on the next call, so the cache grows by <code>seq_len</code> positions per call.</li>
+</ol>
+<div id="209b9dff" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.449931Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.449884Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.452444Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.452144Z&quot;}}" data-execution_count="6">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb9"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> SelfAttention(nn.Module):</span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, hidden_size, num_heads):</span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>        <span class="bu">super</span>().<span class="fu">__init__</span>()</span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>        <span class="cf">assert</span> hidden_size <span class="op">%</span> num_heads <span class="op">==</span> <span class="dv">0</span></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.num_heads <span class="op">=</span> num_heads</span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.head_dim <span class="op">=</span> hidden_size <span class="op">//</span> num_heads</span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.q_proj <span class="op">=</span> nn.Linear(hidden_size, hidden_size)</span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.k_proj <span class="op">=</span> nn.Linear(hidden_size, hidden_size)</span>
+<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.v_proj <span class="op">=</span> nn.Linear(hidden_size, hidden_size)</span>
+<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.out <span class="op">=</span> nn.Linear(hidden_size, hidden_size)</span>
+<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> forward(<span class="va">self</span>, x, past_kv<span class="op">=</span><span class="va">None</span>):</span>
+<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>        <span class="co"># Note: Positional encoding and padding masks are not implemented here</span></span>
+<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>        batch_size, seq_len, hidden_size <span class="op">=</span> x.shape</span>
+<span id="cb9-15"><a href="#cb9-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-16"><a href="#cb9-16" aria-hidden="true" tabindex="-1"></a>        q <span class="op">=</span> <span class="va">self</span>.q_proj(x).view(batch_size, seq_len, <span class="va">self</span>.num_heads, <span class="va">self</span>.head_dim)</span>
+<span id="cb9-17"><a href="#cb9-17" aria-hidden="true" tabindex="-1"></a>        k <span class="op">=</span> <span class="va">self</span>.k_proj(x).view(batch_size, seq_len, <span class="va">self</span>.num_heads, <span class="va">self</span>.head_dim)</span>
+<span id="cb9-18"><a href="#cb9-18" aria-hidden="true" tabindex="-1"></a>        v <span class="op">=</span> <span class="va">self</span>.v_proj(x).view(batch_size, seq_len, <span class="va">self</span>.num_heads, <span class="va">self</span>.head_dim)</span>
+<span id="cb9-19"><a href="#cb9-19" aria-hidden="true" tabindex="-1"></a>        q, k, v <span class="op">=</span> q.transpose(<span class="dv">1</span>, <span class="dv">2</span>), k.transpose(<span class="dv">1</span>, <span class="dv">2</span>), v.transpose(<span class="dv">1</span>, <span class="dv">2</span>)</span>
+<span id="cb9-20"><a href="#cb9-20" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-21"><a href="#cb9-21" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> past_kv <span class="kw">is</span> <span class="kw">not</span> <span class="va">None</span>:</span>
+<span id="cb9-22"><a href="#cb9-22" aria-hidden="true" tabindex="-1"></a>            past_k, past_v <span class="op">=</span> past_kv</span>
+<span id="cb9-23"><a href="#cb9-23" aria-hidden="true" tabindex="-1"></a>            k <span class="op">=</span> torch.cat([past_k, k], dim<span class="op">=</span><span class="dv">2</span>)</span>
+<span id="cb9-24"><a href="#cb9-24" aria-hidden="true" tabindex="-1"></a>            v <span class="op">=</span> torch.cat([past_v, v], dim<span class="op">=</span><span class="dv">2</span>)</span>
+<span id="cb9-25"><a href="#cb9-25" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-26"><a href="#cb9-26" aria-hidden="true" tabindex="-1"></a>        total_len <span class="op">=</span> k.size(<span class="dv">2</span>)</span>
+<span id="cb9-27"><a href="#cb9-27" aria-hidden="true" tabindex="-1"></a>        past_len <span class="op">=</span> total_len <span class="op">-</span> seq_len</span>
+<span id="cb9-28"><a href="#cb9-28" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-29"><a href="#cb9-29" aria-hidden="true" tabindex="-1"></a>        scores <span class="op">=</span> q <span class="op">@</span> k.transpose(<span class="op">-</span><span class="dv">2</span>, <span class="op">-</span><span class="dv">1</span>)</span>
+<span id="cb9-30"><a href="#cb9-30" aria-hidden="true" tabindex="-1"></a>        scores <span class="op">=</span> scores <span class="op">/</span> math.sqrt(<span class="va">self</span>.head_dim)</span>
+<span id="cb9-31"><a href="#cb9-31" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-32"><a href="#cb9-32" aria-hidden="true" tabindex="-1"></a>        <span class="co"># A token may attend to all cached tokens and earlier tokens</span></span>
+<span id="cb9-33"><a href="#cb9-33" aria-hidden="true" tabindex="-1"></a>        <span class="co"># in the current chunk, but not future tokens.</span></span>
+<span id="cb9-34"><a href="#cb9-34" aria-hidden="true" tabindex="-1"></a>        causal_mask <span class="op">=</span> torch.ones(seq_len, total_len, device<span class="op">=</span>x.device, dtype<span class="op">=</span>torch.<span class="bu">bool</span>)</span>
+<span id="cb9-35"><a href="#cb9-35" aria-hidden="true" tabindex="-1"></a>        causal_mask <span class="op">=</span> torch.tril(causal_mask, diagonal<span class="op">=</span>past_len)</span>
+<span id="cb9-36"><a href="#cb9-36" aria-hidden="true" tabindex="-1"></a>        scores <span class="op">=</span> scores.masked_fill(<span class="op">~</span>causal_mask, <span class="bu">float</span>(<span class="st">"-inf"</span>))</span>
+<span id="cb9-37"><a href="#cb9-37" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-38"><a href="#cb9-38" aria-hidden="true" tabindex="-1"></a>        attn <span class="op">=</span> F.softmax(scores, dim<span class="op">=-</span><span class="dv">1</span>)</span>
+<span id="cb9-39"><a href="#cb9-39" aria-hidden="true" tabindex="-1"></a>        y <span class="op">=</span> attn <span class="op">@</span> v</span>
+<span id="cb9-40"><a href="#cb9-40" aria-hidden="true" tabindex="-1"></a>        y <span class="op">=</span> y.transpose(<span class="dv">1</span>, <span class="dv">2</span>).contiguous().view(batch_size, seq_len, hidden_size)</span>
+<span id="cb9-41"><a href="#cb9-41" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-42"><a href="#cb9-42" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="va">self</span>.out(y), (k, v)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+</section>
+<section id="the-transformer-block" class="level3">
+<h3 class="anchored" data-anchor-id="the-transformer-block">The transformer block</h3>
+<p><code>Block</code> only passes the cache through to its attention layer. Layer norm, the residual connections and the feed-forward network work on each token separately, so they need no cache: attention is the only place where tokens exchange information.</p>
+<div id="95739090" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.453301Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.453259Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.454973Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.454682Z&quot;}}" data-execution_count="7">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb10"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> Block(nn.Module):</span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, hidden_size, num_heads):</span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>        <span class="bu">super</span>().<span class="fu">__init__</span>()</span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.attn_norm <span class="op">=</span> nn.LayerNorm(hidden_size)</span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.attn <span class="op">=</span> SelfAttention(hidden_size, num_heads)</span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.ffn_norm <span class="op">=</span> nn.LayerNorm(hidden_size)</span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.ffn <span class="op">=</span> nn.Sequential(</span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>            nn.Linear(hidden_size, <span class="dv">4</span> <span class="op">*</span> hidden_size),</span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>            nn.GELU(),</span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a>            nn.Linear(<span class="dv">4</span> <span class="op">*</span> hidden_size, hidden_size),</span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a>        )</span>
+<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> forward(<span class="va">self</span>, x, past_kv<span class="op">=</span><span class="va">None</span>):</span>
+<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a>        attn_out, new_kv <span class="op">=</span> <span class="va">self</span>.attn(<span class="va">self</span>.attn_norm(x), past_kv<span class="op">=</span>past_kv)</span>
+<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a>        x <span class="op">=</span> x <span class="op">+</span> attn_out</span>
+<span id="cb10-16"><a href="#cb10-16" aria-hidden="true" tabindex="-1"></a>        x <span class="op">=</span> x <span class="op">+</span> <span class="va">self</span>.ffn(<span class="va">self</span>.ffn_norm(x))</span>
+<span id="cb10-17"><a href="#cb10-17" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> x, new_kv</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+</section>
+<section id="the-full-model-one-cache-per-layer" class="level3">
+<h3 class="anchored" data-anchor-id="the-full-model-one-cache-per-layer">The full model: one cache per layer</h3>
+<p>Each layer has its own <span class="math inline">\(W_K\)</span> and <span class="math inline">\(W_V\)</span>, and its input is the previous layer’s output, so every layer needs its own keys and values. The cache is a <strong>list with one <code>(k, v)</code> pair per layer</strong>. Note that the model now returns two things, <code>(logits, cache)</code>, where <code>ToyModel</code> returned only the logits.</p>
+<div id="ae6e0c5d" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.455759Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.455703Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.457614Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.457355Z&quot;}}" data-execution_count="8">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb11"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> TinyCausalLM(nn.Module):</span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, vocab_size<span class="op">=</span><span class="dv">128</span>, hidden_size<span class="op">=</span><span class="dv">64</span>, num_heads<span class="op">=</span><span class="dv">4</span>, num_layers<span class="op">=</span><span class="dv">2</span>):</span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a>        <span class="bu">super</span>().<span class="fu">__init__</span>()</span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.token_emb <span class="op">=</span> nn.Embedding(vocab_size, hidden_size)</span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.blocks <span class="op">=</span> nn.ModuleList([</span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a>            Block(hidden_size, num_heads) <span class="cf">for</span> _ <span class="kw">in</span> <span class="bu">range</span>(num_layers)</span>
+<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a>        ])</span>
+<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.norm <span class="op">=</span> nn.LayerNorm(hidden_size)</span>
+<span id="cb11-9"><a href="#cb11-9" aria-hidden="true" tabindex="-1"></a>        <span class="va">self</span>.lm_head <span class="op">=</span> nn.Linear(hidden_size, vocab_size, bias<span class="op">=</span><span class="va">False</span>)</span>
+<span id="cb11-10"><a href="#cb11-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-11"><a href="#cb11-11" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> forward(<span class="va">self</span>, input_ids, past_kv<span class="op">=</span><span class="va">None</span>):</span>
+<span id="cb11-12"><a href="#cb11-12" aria-hidden="true" tabindex="-1"></a>        x <span class="op">=</span> <span class="va">self</span>.token_emb(input_ids)</span>
+<span id="cb11-13"><a href="#cb11-13" aria-hidden="true" tabindex="-1"></a>        new_cache <span class="op">=</span> []</span>
+<span id="cb11-14"><a href="#cb11-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-15"><a href="#cb11-15" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> past_kv <span class="kw">is</span> <span class="va">None</span>:</span>
+<span id="cb11-16"><a href="#cb11-16" aria-hidden="true" tabindex="-1"></a>            past_kv <span class="op">=</span> [<span class="va">None</span>] <span class="op">*</span> <span class="bu">len</span>(<span class="va">self</span>.blocks)</span>
+<span id="cb11-17"><a href="#cb11-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-18"><a href="#cb11-18" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> block, layer_past <span class="kw">in</span> <span class="bu">zip</span>(<span class="va">self</span>.blocks, past_kv):</span>
+<span id="cb11-19"><a href="#cb11-19" aria-hidden="true" tabindex="-1"></a>            x, layer_cache <span class="op">=</span> block(x, past_kv<span class="op">=</span>layer_past)</span>
+<span id="cb11-20"><a href="#cb11-20" aria-hidden="true" tabindex="-1"></a>            new_cache.append(layer_cache)</span>
+<span id="cb11-21"><a href="#cb11-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb11-22"><a href="#cb11-22" aria-hidden="true" tabindex="-1"></a>        logits <span class="op">=</span> <span class="va">self</span>.lm_head(<span class="va">self</span>.norm(x))</span>
+<span id="cb11-23"><a href="#cb11-23" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> logits, new_cache</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+</section>
+</section>
+<section id="prefill-and-decode" class="level2">
+<h2 class="anchored" data-anchor-id="prefill-and-decode">Prefill and decode</h2>
+<p>With a cache, generation splits into two phases:</p>
+<pre><code>PREFILL   the whole prompt in one call
+          model(prompt)                         → logits, cache of len(prompt) positions
+
+DECODE    one token per call, in a loop
+          model([last_token], past_kv=cache)    → logits, cache grows by 1</code></pre>
+<p><strong>Prefill</strong> processes many tokens at once, so it is limited by how fast the hardware can do arithmetic (<em>compute-bound</em>). <strong>Decode</strong> does very little arithmetic per call but has to read all the model weights and the whole cache each time, so it is limited by memory bandwidth (<em>memory-bound</em>). Because they stress the hardware differently, inference systems treat them as separate problems, and later parts of this series will too.</p>
+<p><code>greedy_decode_with_cache</code> follows this pattern. Prefill already predicts the first new token, which is why the decode loop runs <code>max_new_tokens - 1</code> times.</p>
+<div id="432d3db9" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.458495Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.458449Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.460121Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.459881Z&quot;}}" data-execution_count="9">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="at">@torch.no_grad</span>()</span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> greedy_decode_with_cache(model, input_ids, max_new_tokens):</span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a>    output_ids <span class="op">=</span> input_ids.clone()</span>
+<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> input_ids.size(<span class="dv">1</span>) <span class="op">&gt;</span> <span class="dv">0</span>, <span class="st">"the prompt must contain a token"</span></span>
+<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> max_new_tokens <span class="op">&gt;</span> <span class="dv">0</span>, <span class="st">"max_new_tokens must be positive"</span></span>
+<span id="cb13-7"><a href="#cb13-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-8"><a href="#cb13-8" aria-hidden="true" tabindex="-1"></a>    <span class="co"># Prefill: process the whole prompt once.</span></span>
+<span id="cb13-9"><a href="#cb13-9" aria-hidden="true" tabindex="-1"></a>    logits, cache <span class="op">=</span> model(input_ids)</span>
+<span id="cb13-10"><a href="#cb13-10" aria-hidden="true" tabindex="-1"></a>    next_token <span class="op">=</span> logits[:, <span class="op">-</span><span class="dv">1</span>, :].argmax(dim<span class="op">=-</span><span class="dv">1</span>, keepdim<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb13-11"><a href="#cb13-11" aria-hidden="true" tabindex="-1"></a>    output_ids <span class="op">=</span> torch.cat([output_ids, next_token], dim<span class="op">=</span><span class="dv">1</span>)</span>
+<span id="cb13-12"><a href="#cb13-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-13"><a href="#cb13-13" aria-hidden="true" tabindex="-1"></a>    <span class="co"># Decode: process only the most recent token.</span></span>
+<span id="cb13-14"><a href="#cb13-14" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> _ <span class="kw">in</span> <span class="bu">range</span>(max_new_tokens <span class="op">-</span> <span class="dv">1</span>):</span>
+<span id="cb13-15"><a href="#cb13-15" aria-hidden="true" tabindex="-1"></a>        logits, cache <span class="op">=</span> model(next_token, past_kv<span class="op">=</span>cache)</span>
+<span id="cb13-16"><a href="#cb13-16" aria-hidden="true" tabindex="-1"></a>        next_token <span class="op">=</span> logits[:, <span class="op">-</span><span class="dv">1</span>, :].argmax(dim<span class="op">=-</span><span class="dv">1</span>, keepdim<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb13-17"><a href="#cb13-17" aria-hidden="true" tabindex="-1"></a>        output_ids <span class="op">=</span> torch.cat([output_ids, next_token], dim<span class="op">=</span><span class="dv">1</span>)</span>
+<span id="cb13-18"><a href="#cb13-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-19"><a href="#cb13-19" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> output_ids</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+<p>The model’s weights are random, so the generated tokens are meaningless, but the seed makes them the same every time you run the notebook.</p>
+<div id="b5a7bb0f" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.460903Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.460860Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.467515Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.467154Z&quot;}}" data-execution_count="10">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb14"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>torch.manual_seed(<span class="dv">0</span>)</span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>model <span class="op">=</span> TinyCausalLM()</span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>model.<span class="bu">eval</span>()</span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>prompt <span class="op">=</span> torch.tensor([[<span class="dv">10</span>, <span class="dv">20</span>, <span class="dv">30</span>, <span class="dv">40</span>]])</span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a>generated <span class="op">=</span> greedy_decode_with_cache(model, prompt, max_new_tokens<span class="op">=</span><span class="dv">8</span>)</span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(generated)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>tensor([[ 10,  20,  30,  40, 119,   3,  36,  55, 117, 111,   1,  39]])</code></pre>
+</div>
+</div>
+<!-- DRAFT: review -->
+</section>
+<section id="does-the-cache-change-the-answer" class="level2">
+<h2 class="anchored" data-anchor-id="does-the-cache-change-the-answer">Does the cache change the answer?</h2>
+<p>It shouldn’t: the cache only skips work whose result we already have. To check, here is the original loop adapted to <code>TinyCausalLM</code>’s <code>(logits, cache)</code> return value. It ignores the cache and runs the full sequence through the model on every step.</p>
+<div id="e6858914" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.468344Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.468293Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.469924Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.469556Z&quot;}}" data-execution_count="11">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb16"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Check that caching preserves this model's greedy output.</span></span>
+<span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> full_prefix_decode(model, input_ids, max_new_tokens):</span>
+<span id="cb16-3"><a href="#cb16-3" aria-hidden="true" tabindex="-1"></a>    output_ids <span class="op">=</span> input_ids.clone()</span>
+<span id="cb16-4"><a href="#cb16-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">with</span> torch.no_grad():</span>
+<span id="cb16-5"><a href="#cb16-5" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> _ <span class="kw">in</span> <span class="bu">range</span>(max_new_tokens):</span>
+<span id="cb16-6"><a href="#cb16-6" aria-hidden="true" tabindex="-1"></a>            logits, _ <span class="op">=</span> model(output_ids)</span>
+<span id="cb16-7"><a href="#cb16-7" aria-hidden="true" tabindex="-1"></a>            next_token <span class="op">=</span> logits[:, <span class="op">-</span><span class="dv">1</span>, :].argmax(dim<span class="op">=-</span><span class="dv">1</span>, keepdim<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb16-8"><a href="#cb16-8" aria-hidden="true" tabindex="-1"></a>            output_ids <span class="op">=</span> torch.cat([output_ids, next_token], dim<span class="op">=</span><span class="dv">1</span>)</span>
+<span id="cb16-9"><a href="#cb16-9" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> output_ids</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+<p><code>assert_close</code> on integer token IDs is an exact comparison. If caching had changed any prediction, this cell would raise an error.</p>
+<div id="ae9e3dc2" class="cell" data-quarto-private-1="{&quot;key&quot;:&quot;execution&quot;,&quot;value&quot;:{&quot;iopub.execute_input&quot;:&quot;2026-12-15T10:09:50.470623Z&quot;,&quot;iopub.status.busy&quot;:&quot;2026-12-15T10:09:50.470577Z&quot;,&quot;iopub.status.idle&quot;:&quot;2026-12-15T10:09:50.766378Z&quot;,&quot;shell.execute_reply&quot;:&quot;2026-12-15T10:09:50.765977Z&quot;}}" data-execution_count="12">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb17"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a>torch.testing.assert_close(generated, full_prefix_decode(model, prompt, <span class="dv">8</span>))</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<!-- DRAFT: review -->
+</section>
+<section id="what-the-cache-costs" class="level2">
+<h2 class="anchored" data-anchor-id="what-the-cache-costs">What the cache costs</h2>
+<p>The cache stores one key and one value vector per layer, per head, per token:</p>
+<p><span class="math display">\[
+\text{bytes} = 2 \times L \times B \times H \times T \times d_{head} \times \text{bytes per value}
+\]</span></p>
+<p>where <span class="math inline">\(L\)</span> is the number of layers, <span class="math inline">\(B\)</span> the batch size, <span class="math inline">\(H\)</span> the number of heads and <span class="math inline">\(T\)</span> the number of tokens. For this tiny model (2 layers, 4 heads, <span class="math inline">\(d_{head} = 16\)</span>, float32), the run above ends with 11 cached positions: the 4 prompt tokens plus 7 decoded ones (the last generated token is never fed back in). That is <span class="math inline">\(2 \times 2 \times 1 \times 4 \times 11 \times 16 \times 4 = 11{,}264\)</span> bytes, about 11 KB.</p>
+<p>For a model the size of Llama 2 7B (32 layers, 32 heads, <span class="math inline">\(d_{head} = 128\)</span>, float16) and 4,096 tokens it is <span class="math inline">\(2 \times 32 \times 32 \times 4096 \times 128 \times 2 \approx 2\)</span> GB <strong>for a single sequence</strong>. That is why so much inference work goes into shrinking or managing the cache: sharing keys and values across heads (MQA and GQA), allocating it in pages (PagedAttention) and storing it in fewer bits.</p>
+</section>
+<section id="what-this-version-leaves-out" class="level2">
+<h2 class="anchored" data-anchor-id="what-this-version-leaves-out">What this version leaves out</h2>
+<ul>
+<li><strong>Positional encoding.</strong> With RoPE or learned positions, new tokens must be given positions that start at <code>past_len</code>, or the model treats every decoded token as position 0.</li>
+<li><strong>Padding masks.</strong> A batch of prompts with different lengths would attend to padding.</li>
+<li><strong>Pre-allocation.</strong> <code>torch.cat</code> copies the whole cache on every step. Real systems allocate a buffer up front and write into it in place.</li>
+</ul>
+
+
+</section>
+
+</main> <!-- /main -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp("https:\/\/abhijeet-srivastava\.github\.io\/llm_inference_pytorch\/");
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+      window.quartoDecorateExternalLinks = function (root) {
+     var links = (root || window.document).querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+          if (!link.classList.contains('no-external-icon')) {
+          }
+        }
+      }
+      };
+      window.quartoDecorateExternalLinks(window.document);
+    // Esc closes the popup (WCAG 1.4.13) and focus leaving both trigger and
+    // popup closes it (WCAG 2.4.11); tippy handles neither for interactive popups.
+    const hideOnEscAndFocusOut = {
+      name: 'hideOnEscAndFocusOut',
+      defaultValue: true,
+      fn(instance) {
+        const dismiss = () => {
+          // A show scheduled by the trigger delay would otherwise reopen it
+          instance.clearDelayTimeouts();
+          instance.hide();
+        };
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') {
+            return;
+          }
+          // Keep Esc from also reaching page handlers (e.g. reveal.js overview),
+          // except an open reveal.js slide menu, which Esc should close too.
+          // The menu handles keys only when its keyboard option is on.
+          const menuHandlesEsc = window.Reveal?.getPlugin?.('menu')?.isOpen() &&
+            window.Reveal.getConfig().menu?.keyboard !== false;
+          if (!menuHandlesEsc) {
+            event.stopPropagation();
+          }
+          if (instance.popper.contains(window.document.activeElement)) {
+            // Disabled while refocusing so the focus trigger does not reopen it
+            instance.disable();
+            instance.reference.focus();
+            instance.enable();
+          }
+          dismiss();
+        };
+        const onFocusOut = (event) => {
+          const target = event.relatedTarget;
+          if (target && !instance.reference.contains(target) &&
+              !instance.popper.contains(target)) {
+            dismiss();
+          }
+        };
+        // On the trigger too: a click trigger (code-annotations: select) has no
+        // blur handling. Attached for the instance's lifetime so leaving the
+        // trigger also cancels a show still pending on the trigger delay.
+        instance.reference.addEventListener('focusout', onFocusOut);
+        return {
+          onShow() {
+            window.document.addEventListener('keydown', onKeyDown, true);
+            instance.popper.addEventListener('focusout', onFocusOut);
+          },
+          onHide() {
+            window.document.removeEventListener('keydown', onKeyDown, true);
+            instance.popper.removeEventListener('focusout', onFocusOut);
+          },
+          onDestroy() {
+            instance.reference.removeEventListener('focusout', onFocusOut);
+          },
+        };
+      },
+    };
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+        plugins: [hideOnEscAndFocusOut],
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          // Each band is positioned against its own containing block, which is
+          // not the offsetParent of the lines, so place it from client rects.
+          const placeBand = (band, firstEl, lastEl, codeBlock) => {
+            const container = band.offsetParent;
+            if (container === null) {
+              return;
+            }
+            const containerRect = container.getBoundingClientRect();
+            // Reveal.js scales slides with a transform, so convert client
+            // pixels back to the CSS pixels of the container.
+            const scale = containerRect.height / container.offsetHeight || 1;
+            const firstRect = firstEl.getBoundingClientRect();
+            const lastRect = lastEl.getBoundingClientRect();
+            const top = (firstRect.top - containerRect.top) / scale - container.clientTop + container.scrollTop;
+            const height = (lastRect.bottom - firstRect.top) / scale;
+            band.style.top = top - 2 + "px";
+            band.style.height = height + 4 + "px";
+            if (codeBlock) {
+              // Without the copy button wrapper, the containing block is wider
+              // than the code block, so span the code block explicitly.
+              const blockRect = codeBlock.getBoundingClientRect();
+              band.style.left = (blockRect.left - containerRect.left) / scale - container.clientLeft + container.scrollLeft + "px";
+              band.style.width = blockRect.width / scale + "px";
+            }
+          };
+          if (lineIds.length > 0) {
+            const el = window.document.getElementById(lineIds[0]);
+            const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+            const parent = el.parentElement.parentElement;
+            // cook up a div (if necessary) and position it
+            let div = window.document.getElementById("code-annotation-line-highlight");
+            if (div === null) {
+              div = window.document.createElement("div");
+              div.setAttribute("id", "code-annotation-line-highlight");
+              div.style.position = 'absolute';
+              parent.appendChild(div);
+            }
+            placeBand(div, el, lastEl, parent.closest("div.sourceCode") || parent);
+            let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+            if (gutterDiv === null) {
+              gutterDiv = window.document.createElement("div");
+              gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+              gutterDiv.style.position = 'absolute';
+              const codeCell = window.document.getElementById(targetCell);
+              const gutter = codeCell.querySelector('.code-annotation-gutter');
+              gutter.appendChild(gutterDiv);
+            }
+            placeBand(gutterDiv, el, lastEl);
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+  <script type="application/javascript">
+  window.quartoScrollableRegionsLabels = {"code":"Scrollable code","output":"Scrollable output"};
+  </script>
+</div> <!-- /content -->
+
+
+
+
+</body></html>

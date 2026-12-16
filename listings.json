@@ -2,7 +2,8 @@
   {
     "listing": "/index.html",
     "items": [
-      "/posts/01-quickstart/index.html"
+      "/posts/01-quickstart/index.html",
+      "/posts/02-decode-prefill/index.html"
     ]
   }
 ]
